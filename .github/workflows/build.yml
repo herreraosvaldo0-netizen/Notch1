@@ -242,8 +242,10 @@ jobs:
                   val cw = px(Prefs.width(ctx))
                   val ch = px(Prefs.height(ctx))
                   val mw = min(dm.widthPixels - px(16), px(372))
-                  view.configure(cw, ch, mw)
-                  lp.y = px(Prefs.yOffset(ctx))
+                  val y = px(Prefs.yOffset(ctx))
+                  val head = min(px(14), y)
+                  view.configure(cw, ch, mw, Prefs.floating(ctx), head)
+                  lp.y = y - head
                   if (attached) {
                       try {
                           wm.updateViewLayout(view, lp)
@@ -806,6 +808,8 @@ jobs:
               private var maxW = dpi(360)
               private var winW = 0
               private var winH = 0
+              private var floating = true
+              private var head = 0
 
               private val pill = FrameLayout(ctx)
               private var radius = 0f
@@ -916,11 +920,14 @@ jobs:
               }
 
               // ---------- API ----------
-              fun configure(cw: Int, ch: Int, mw: Int) {
+              fun configure(cw: Int, ch: Int, mw: Int, fl: Boolean, hd: Int) {
                   compactW = cw
                   compactH = ch
                   maxW = mw
-                  expView.setPadding(dpi(18), ch + dpi(4), dpi(18), dpi(16))
+                  floating = fl
+                  head = hd
+                  pill.elevation = if (fl) dp(10f) else 0f
+                  expView.setPadding(dpi(18), if (fl) dpi(14) else ch + dpi(4), dpi(18), dpi(16))
                   (expView.layoutParams as FrameLayout.LayoutParams).width = mw
                   expView.requestLayout()
               }
@@ -948,10 +955,12 @@ jobs:
                       pill.animate().cancel()
                       applySize(w * 0.35f, hgt * 0.6f, hgt)
                       pill.alpha = 0f
-                      pill.animate().alpha(1f).setStartDelay(0L).setDuration(160L).setInterpolator(LinearInterpolator()).start()
+                      pill.translationY = -head * 0.85f
+                      pill.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(460L)
+                          .setInterpolator(OvershootInterpolator(1.4f)).start()
                   } else if (pill.alpha < 1f) {
                       pill.animate().cancel()
-                      pill.animate().alpha(1f).setStartDelay(0L).setDuration(120L).setInterpolator(LinearInterpolator()).start()
+                      pill.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(160L).setInterpolator(LinearInterpolator()).start()
                   }
                   fade(nm, old, keyChanged)
                   morph(w, hgt, r, null)
@@ -965,7 +974,8 @@ jobs:
                   mode = M_NONE
                   cur = null
                   pill.animate().cancel()
-                  pill.animate().alpha(0f).setStartDelay(0L).setDuration(220L).setInterpolator(LinearInterpolator()).start()
+                  pill.animate().alpha(0f).translationY(-head * 0.85f).setStartDelay(0L).setDuration(240L)
+                      .setInterpolator(DecelerateInterpolator()).start()
                   morph(curW * 0.5f, curH * 0.6f, curH, {
                       winW = 0
                       winH = 0
@@ -1009,8 +1019,8 @@ jobs:
               }
 
               private fun windowFor(m: Int): Pair<Int, Int> =
-                  if (m == M_EXP) Pair(maxW + dpi(40), dpi(240))
-                  else Pair(tw(m).toInt() + dpi(28), compactH + dpi(14))
+                  if (m == M_EXP) Pair(maxW + dpi(48), head + dpi(250))
+                  else Pair(tw(m).toInt() + dpi(48), head + compactH + dpi(28))
 
               private fun requestWindow(w: Int, h: Int) {
                   winW = w
@@ -1026,6 +1036,7 @@ jobs:
                   val lp = pill.layoutParams as FrameLayout.LayoutParams
                   lp.width = max(1, w.toInt())
                   lp.height = max(1, h.toInt())
+                  lp.topMargin = head
                   pill.layoutParams = lp
                   pill.invalidateOutline()
               }
@@ -1301,9 +1312,10 @@ jobs:
                   }
                   root.addView(master, LinearLayout.LayoutParams(-1, -2))
 
-                  root.addView(label("Ajusta la isla a tu cámara frontal", 18f, Color.WHITE, true, 20))
-                  root.addView(label("Mueve los controles hasta que la isla negra cubra justo el orificio de la cámara.", 13f, 0xFFB8B8C2.toInt(), false, 4))
-                  slider(root, "Posición vertical", 0, 80, { Prefs.yOffset(this) }, { Prefs.setYOffset(this, it) }, "dp")
+                  root.addView(label("Ajusta la posición de la isla", 18f, Color.WHITE, true, 20))
+                  root.addView(label("Con el modo flotante la isla aparece debajo del notch. Baja la posición hasta que quede justo debajo de los 3 orificios. Sin modo flotante, cubre el notch.", 13f, 0xFFB8B8C2.toInt(), false, 4))
+                  toggle(root, "Modo flotante (debajo del notch)", "float", true)
+                  slider(root, "Posición vertical", 0, 110, { Prefs.yOffset(this) }, { Prefs.setYOffset(this, it) }, "dp")
                   slider(root, "Ancho", 110, 260, { Prefs.width(this) }, { Prefs.setWidth(this, it) }, "dp")
                   slider(root, "Alto", 24, 52, { Prefs.height(this) }, { Prefs.setHeight(this, it) }, "dp")
 
@@ -1403,13 +1415,24 @@ jobs:
               }
 
               private fun toggle(root: LinearLayout, text: String, key: String, def: Boolean) {
+                  val isFloat = key == "float"
                   val s = Switch(this)
                   s.text = text
                   s.setTextColor(Color.WHITE)
                   s.textSize = 15f
-                  s.isChecked = Prefs.on(this, key, def)
+                  s.isChecked = if (isFloat) Prefs.floating(this) else Prefs.on(this, key, def)
                   s.setPadding(0, dp(10), 0, dp(10))
-                  s.setOnCheckedChangeListener { _, on -> Prefs.setOn(this, key, on) }
+                  s.setOnCheckedChangeListener { _, on ->
+                      if (isFloat) {
+                          Prefs.setFloating(this, on)
+                          IslandHub.reconfigure()
+                          IslandHub.post(preview())
+                          h.removeCallbacks(endPreview)
+                          h.postDelayed(endPreview, 1800)
+                      } else {
+                          Prefs.setOn(this, key, on)
+                      }
+                  }
                   root.addView(s, LinearLayout.LayoutParams(-1, -2))
               }
 
@@ -1826,7 +1849,7 @@ jobs:
           object Prefs {
               private fun sp(c: Context) = c.getSharedPreferences("isla", Context.MODE_PRIVATE)
 
-              fun yOffset(c: Context): Int = sp(c).getInt("y", 10)
+              fun yOffset(c: Context): Int = sp(c).getInt("y", 46)
               fun setYOffset(c: Context, v: Int) { sp(c).edit().putInt("y", v).apply() }
 
               fun width(c: Context): Int = sp(c).getInt("w", 190)
@@ -1837,6 +1860,9 @@ jobs:
 
               fun on(c: Context, k: String, def: Boolean = true): Boolean = sp(c).getBoolean("t_$k", def)
               fun setOn(c: Context, k: String, v: Boolean) { sp(c).edit().putBoolean("t_$k", v).apply() }
+
+              fun floating(c: Context): Boolean = sp(c).getBoolean("float", true)
+              fun setFloating(c: Context, v: Boolean) { sp(c).edit().putBoolean("float", v).apply() }
 
               fun enabled(c: Context): Boolean = sp(c).getBoolean("enabled", false)
               fun setEnabled(c: Context, v: Boolean) { sp(c).edit().putBoolean("enabled", v).apply() }
