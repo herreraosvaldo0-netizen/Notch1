@@ -243,15 +243,8 @@ jobs:
                   val ch = px(Prefs.height(ctx))
                   val mw = min(dm.widthPixels - px(16), px(372))
                   val y = px(Prefs.yOffset(ctx))
-                  val head = min(px(14), y)
-                  view.configure(cw, ch, mw, Prefs.floating(ctx), head)
-                  lp.y = y - head
-                  if (attached) {
-                      try {
-                          wm.updateViewLayout(view, lp)
-                      } catch (e: Exception) {
-                      }
-                  }
+                  view.configure(cw, ch, mw, Prefs.floating(ctx), y)
+                  if (!attached) lp.y = y
               }
 
               fun reconfigure() {
@@ -378,9 +371,10 @@ jobs:
               }
 
               // ---- IslandView.Host ----
-              override fun setWindow(w: Int, hh: Int) {
+              override fun setWindow(w: Int, hh: Int, top: Int) {
                   lp.width = w
                   lp.height = hh
+                  lp.y = top
                   if (attached) {
                       try {
                           wm.updateViewLayout(view, lp)
@@ -641,6 +635,7 @@ jobs:
           import android.view.View
           import android.view.ViewGroup
           import android.view.ViewOutlineProvider
+          import android.view.animation.AccelerateDecelerateInterpolator
           import android.view.animation.DecelerateInterpolator
           import android.view.animation.LinearInterpolator
           import android.view.animation.OvershootInterpolator
@@ -785,7 +780,7 @@ jobs:
           class IslandView(ctx: Context, private val host: Host) : FrameLayout(ctx) {
 
               interface Host {
-                  fun setWindow(w: Int, h: Int)
+                  fun setWindow(w: Int, h: Int, top: Int)
                   fun onTap()
                   fun onLong()
               }
@@ -810,6 +805,9 @@ jobs:
               private var winH = 0
               private var floating = true
               private var head = 0
+              private var steadyHead = 0
+              private var yTarget = 0
+              private var animatingHead = false
 
               private val pill = FrameLayout(ctx)
               private var radius = 0f
@@ -905,6 +903,7 @@ jobs:
                       true
                   }
                   pill.setOnTouchListener { v, ev ->
+                      if (animatingHead) return@setOnTouchListener false
                       when (ev.actionMasked) {
                           MotionEvent.ACTION_DOWN -> {
                               v.animate().cancel()
@@ -920,12 +919,14 @@ jobs:
               }
 
               // ---------- API ----------
-              fun configure(cw: Int, ch: Int, mw: Int, fl: Boolean, hd: Int) {
+              fun configure(cw: Int, ch: Int, mw: Int, fl: Boolean, y: Int) {
                   compactW = cw
                   compactH = ch
                   maxW = mw
                   floating = fl
-                  head = hd
+                  yTarget = y
+                  steadyHead = min(dpi(14), y)
+                  if (!animatingHead) head = steadyHead
                   pill.elevation = if (fl) dp(10f) else 0f
                   expView.setPadding(dpi(18), if (fl) dpi(14) else ch + dpi(4), dpi(18), dpi(16))
                   (expView.layoutParams as FrameLayout.LayoutParams).width = mw
@@ -938,6 +939,10 @@ jobs:
                   val old = mode
                   val keyChanged = cur?.key != e.key
                   cur = e
+                  if (old == M_NONE) {
+                      animatingHead = true
+                      head = yTarget
+                  }
                   val nm = when {
                       e.kind == Kind.CHARGE || e.kind == Kind.SYSTEM -> M_WIDE
                       expanded -> M_EXP
@@ -954,13 +959,14 @@ jobs:
                   if (old == M_NONE) {
                       pill.animate().cancel()
                       applySize(w * 0.35f, hgt * 0.6f, hgt)
-                      pill.alpha = 0f
-                      pill.translationY = -head * 0.85f
-                      pill.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(460L)
-                          .setInterpolator(OvershootInterpolator(1.4f)).start()
+                      pill.alpha = 1f
+                      pill.translationY = -yTarget.toFloat()
+                      pill.animate().translationY(0f).setStartDelay(0L).setDuration(760L)
+                          .setInterpolator(OvershootInterpolator(1.15f)).withEndAction { settleHead(false) }.start()
                   } else if (pill.alpha < 1f) {
                       pill.animate().cancel()
-                      pill.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(160L).setInterpolator(LinearInterpolator()).start()
+                      pill.animate().alpha(1f).translationY(0f).setStartDelay(0L).setDuration(300L)
+                          .setInterpolator(DecelerateInterpolator()).withEndAction { settleHead(false) }.start()
                   }
                   fade(nm, old, keyChanged)
                   morph(w, hgt, r, null)
@@ -971,11 +977,17 @@ jobs:
                       done()
                       return
                   }
+                  val oldMode = mode
+                  animatingHead = true
+                  head = yTarget
+                  applySize(curW, curH, radius)
+                  val win = windowFor(oldMode)
+                  requestWindow(max(win.first, winW), max(win.second, winH))
                   mode = M_NONE
                   cur = null
                   pill.animate().cancel()
-                  pill.animate().alpha(0f).translationY(-head * 0.85f).setStartDelay(0L).setDuration(240L)
-                      .setInterpolator(DecelerateInterpolator()).start()
+                  pill.animate().alpha(0f).translationY(-yTarget.toFloat()).setStartDelay(0L).setDuration(560L)
+                      .setInterpolator(AccelerateDecelerateInterpolator()).start()
                   morph(curW * 0.5f, curH * 0.6f, curH, {
                       winW = 0
                       winH = 0
@@ -1025,7 +1037,18 @@ jobs:
               private fun requestWindow(w: Int, h: Int) {
                   winW = w
                   winH = h
-                  host.setWindow(w, h)
+                  host.setWindow(w, h, yTarget - head)
+              }
+
+              private fun settleHead(fromMorph: Boolean) {
+                  if (!animatingHead || mode == M_NONE) return
+                  if (pill.translationY != 0f) return
+                  if (!fromMorph && anim?.isRunning == true) return
+                  animatingHead = false
+                  head = steadyHead
+                  applySize(curW, curH, radius)
+                  val win = windowFor(mode)
+                  requestWindow(win.first, win.second)
               }
 
               // ---------- animacion ----------
@@ -1050,7 +1073,7 @@ jobs:
                   val damp = if (grow) 9f else 12f
                   val freq = if (grow) 10f else 9f
                   val a = ValueAnimator.ofFloat(0f, 1f)
-                  a.duration = if (grow) 560L else 420L
+                  a.duration = if (grow) 820L else 600L
                   a.interpolator = TimeInterpolator { t -> 1f - exp(-damp * t) * cos(freq * t) }
                   a.addUpdateListener {
                       val f = it.animatedValue as Float
@@ -1075,8 +1098,12 @@ jobs:
 
               private fun onMorphEnd() {
                   if (mode != M_NONE) {
-                      val win = windowFor(mode)
-                      requestWindow(win.first, win.second)
+                      if (animatingHead) {
+                          settleHead(true)
+                      } else {
+                          val win = windowFor(mode)
+                          requestWindow(win.first, win.second)
+                      }
                   }
               }
 
@@ -1084,12 +1111,12 @@ jobs:
                   if (nm == M_EXP) {
                       if (old != M_EXP) {
                           compact.animate().cancel()
-                          compact.animate().alpha(0f).setStartDelay(0L).setDuration(110L).setInterpolator(LinearInterpolator()).start()
+                          compact.animate().alpha(0f).setStartDelay(0L).setDuration(180L).setInterpolator(LinearInterpolator()).start()
                           expView.animate().cancel()
                           expView.visibility = View.VISIBLE
                           expView.alpha = 0f
                           expView.translationY = -dp(8f)
-                          expView.animate().alpha(1f).translationY(0f).setStartDelay(120L).setDuration(280L)
+                          expView.animate().alpha(1f).translationY(0f).setStartDelay(220L).setDuration(420L)
                               .setInterpolator(DecelerateInterpolator()).start()
                       } else if (keyChanged) {
                           expView.animate().cancel()
@@ -1099,10 +1126,10 @@ jobs:
                   } else {
                       if (old == M_EXP) {
                           expView.animate().cancel()
-                          expView.animate().alpha(0f).setStartDelay(0L).setDuration(120L).setInterpolator(LinearInterpolator())
+                          expView.animate().alpha(0f).setStartDelay(0L).setDuration(200L).setInterpolator(LinearInterpolator())
                               .withEndAction { if (mode != M_EXP) expView.visibility = View.INVISIBLE }.start()
                           compact.animate().cancel()
-                          compact.animate().alpha(1f).setStartDelay(170L).setDuration(240L).setInterpolator(LinearInterpolator()).start()
+                          compact.animate().alpha(1f).setStartDelay(260L).setDuration(340L).setInterpolator(LinearInterpolator()).start()
                       } else if (old == M_NONE) {
                           compact.animate().cancel()
                           compact.alpha = 1f
